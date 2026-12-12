@@ -116,9 +116,14 @@ public class DiscordUtil {
 
 		// 全メンバーがキャッシュ済みならそれを使い、そうでなければDiscordから取得する。
 		// loadMembersはイベント処理スレッド（仮想スレッド）上でブロックして待つ。
-		List<Member> members = guild.isLoaded()
+		long start = System.nanoTime();
+		boolean cached = guild.isLoaded();
+		List<Member> members = cached
 				? guild.getMembers()
 				: guild.loadMembers().setTimeout(MEMBER_LOAD_TIMEOUT).get();
+		logger.info("メンバー取得 guildId:" + guild.getId() + " 件数:" + members.size()
+				+ " 取得元:" + (cached ? "キャッシュ" : "Discord")
+				+ " 所要時間:" + (System.nanoTime() - start) / 1_000_000 + "ms");
 
 		Map<String, String> userMap = new HashMap<>();
 		for (Member member : members) {
