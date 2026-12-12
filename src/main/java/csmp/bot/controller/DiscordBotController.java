@@ -1,6 +1,8 @@
 package csmp.bot.controller;
 
 import java.lang.invoke.MethodHandles;
+import java.time.Clock;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
@@ -8,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.IntStream;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
@@ -15,8 +18,13 @@ import org.apache.logging.log4j.Logger;
 import csmp.bot.command.ISlashCommand;
 import csmp.bot.command.help.HelpCommand;
 import csmp.bot.event.IDiscordEvent;
+import csmp.bot.monitor.ShardHealthMonitor;
+import csmp.bot.monitor.ShardHealthMonitor.ShardState;
+import csmp.bot.monitor.ShardMonitorSettings;
+import csmp.bot.monitor.WebhookNotifier;
 import csmp.bot.model.DiscordEventData;
 import net.arnx.jsonic.JSON;
+import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.events.guild.GuildJoinEvent;
 import net.dv8tion.jda.api.events.guild.member.GuildMemberJoinEvent;
@@ -29,11 +37,16 @@ import net.dv8tion.jda.api.events.guild.override.PermissionOverrideUpdateEvent;
 import net.dv8tion.jda.api.events.interaction.ModalInteractionEvent;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.events.session.ReadyEvent;
+import net.dv8tion.jda.api.events.session.SessionDisconnectEvent;
+import net.dv8tion.jda.api.events.session.SessionInvalidateEvent;
+import net.dv8tion.jda.api.events.session.SessionRecreateEvent;
+import net.dv8tion.jda.api.events.session.SessionResumeEvent;
 import net.dv8tion.jda.api.hooks.ListenerAdapter;
 import net.dv8tion.jda.api.interactions.callbacks.IReplyCallback;
 import net.dv8tion.jda.api.interactions.commands.build.SlashCommandData;
 import net.dv8tion.jda.api.requests.GatewayIntent;
 import net.dv8tion.jda.api.sharding.DefaultShardManagerBuilder;
+import net.dv8tion.jda.api.sharding.ShardManager;
 import net.dv8tion.jda.api.utils.ChunkingFilter;
 import net.dv8tion.jda.api.utils.MemberCachePolicy;
 import net.dv8tion.jda.api.utils.cache.CacheFlag;
@@ -87,6 +100,11 @@ public class DiscordBotController extends ListenerAdapter {
 	 * インテントのタイプ
 	 */
 	private IntentType intentType = IntentType.COMMANDONLY;
+
+	/**
+	 * シャード監視の設定. nullなら監視しない.
+	 */
+	private ShardMonitorSettings monitorSettings = null;
 
 	/**
 	 * コマンド登録済みフラグ.
@@ -173,7 +191,57 @@ public class DiscordBotController extends ListenerAdapter {
 			builder.setShards(startShardNo, endShardNo);
 		}
 
-		builder.build();
+		ShardManager shardManager = builder.build();
+		startShardMonitor(shardManager);
+	}
+
+	/**
+	 * 担当シャードの監視を開始する.
+	 * @param shardManager シャードマネージャー
+	 */
+	private void startShardMonitor(ShardManager shardManager) {
+		if (monitorSettings == null) {
+			return;
+		}
+		int first = startShardNo >= 0 ? startShardNo : 0;
+		int last = startShardNo >= 0 ? endShardNo : shardManager.getShardsTotal() - 1;
+		List<Integer> shardIds = IntStream.rangeClosed(first, last).boxed().toList();
+		String label = "shard " + first + "-" + last;
+
+		ShardHealthMonitor.ShardAccess access = new ShardHealthMonitor.ShardAccess() {
+			@Override
+			public ShardState check(int shardId) {
+				JDA jda = shardManager.getShardById(shardId);
+				if (jda == null) {
+					return new ShardState(false, "未起動");
+				}
+				JDA.Status status = jda.getStatus();
+				if (status != JDA.Status.CONNECTED) {
+					return new ShardState(false, "状態:" + status);
+				}
+				if (jda.getGatewayPing() < 0) {
+					return new ShardState(false, "ハートビート応答なし");
+				}
+				return new ShardState(true, "CONNECTED");
+			}
+
+			@Override
+			public void restart(int shardId) {
+				// 未起動のシャードに対しては起動として動作する。
+				shardManager.restart(shardId);
+			}
+		};
+
+		new ShardHealthMonitor(label, shardIds, access,
+				new WebhookNotifier(monitorSettings.webhookUrl(), "シャード監視"),
+				monitorSettings, Clock.system(ZoneId.of("Asia/Tokyo"))).start();
+	}
+
+	/**
+	 * @param monitorSettings シャード監視の設定
+	 */
+	public void setMonitorSettings(ShardMonitorSettings monitorSettings) {
+		this.monitorSettings = monitorSettings;
 	}
 
 	/**
@@ -230,6 +298,27 @@ public class DiscordBotController extends ListenerAdapter {
 						commandsRegistered.set(false);
 					});
 		}
+	}
+
+	@Override
+	public void onSessionDisconnect(SessionDisconnectEvent event) {
+		logger.warn("切断 shard:" + event.getJDA().getShardInfo().getShardString()
+				+ " closeCode:" + event.getCloseCode() + " byServer:" + event.isClosedByServer());
+	}
+
+	@Override
+	public void onSessionResume(SessionResumeEvent event) {
+		logger.info("再開 shard:" + event.getJDA().getShardInfo().getShardString());
+	}
+
+	@Override
+	public void onSessionRecreate(SessionRecreateEvent event) {
+		logger.info("再接続 shard:" + event.getJDA().getShardInfo().getShardString());
+	}
+
+	@Override
+	public void onSessionInvalidate(SessionInvalidateEvent event) {
+		logger.warn("セッション無効化 shard:" + event.getJDA().getShardInfo().getShardString());
 	}
 
 	@Override
