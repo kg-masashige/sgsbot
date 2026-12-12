@@ -21,6 +21,7 @@ import csmp.bot.controller.DiscordBotController;
 import csmp.bot.controller.DiscordBotController.IntentType;
 import csmp.bot.event.IDiscordEvent;
 import csmp.bot.event.schedule.ScheduleMemberChangeEvent;
+import csmp.bot.monitor.ShardMonitorSettings;
 import csmp.service.BcDiceApiService;
 
 public class DiscordSessionSupportBot {
@@ -66,6 +67,11 @@ public class DiscordSessionSupportBot {
 				.ifPresent(value -> daycordBot.setStart(Integer.parseInt(value)));
 		Optional.ofNullable(System.getenv("SHARD_END_NO"))
 				.ifPresent(value -> daycordBot.setEnd(Integer.parseInt(value)));
+
+		// シャード監視（SHARD_MONITOR_ENABLED=false で無効）
+		if (!"false".equalsIgnoreCase(System.getenv("SHARD_MONITOR_ENABLED"))) {
+			daycordBot.setMonitorSettings(ShardMonitorSettings.fromEnv(System::getenv));
+		}
 
 		daycordBot.execute(startMessage, intentType);
 
