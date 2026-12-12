@@ -143,14 +143,21 @@ public class DiscordBotController extends ListenerAdapter {
 		this.joinMessage = joinMessage;
 		this.intentType = intentType;
 
-		// 日程調整のメンバー取得のため、全メンバーをキャッシュする（javacord版と同じ挙動）。
 		DefaultShardManagerBuilder builder = DefaultShardManagerBuilder.createLight(token, intentType.getIntents())
-				.setMemberCachePolicy(MemberCachePolicy.ALL)
-				.setChunkingFilter(ChunkingFilter.ALL)
 				.enableCache(CacheFlag.MEMBER_OVERRIDES)
 				// 外部APIの呼び出しで待つことがあるため、イベントは仮想スレッドで処理する。
 				.setEventPool(Executors.newVirtualThreadPerTaskExecutor(), true)
 				.addEventListeners(this);
+
+		if (intentType.isMemberEventEnabled()) {
+			// ロールの付与・剥奪イベントはキャッシュ済みのメンバーにしか届かないため、起動時に全メンバーを取得してキャッシュする。
+			builder.setMemberCachePolicy(MemberCachePolicy.ALL)
+					.setChunkingFilter(ChunkingFilter.ALL);
+		} else {
+			// メンバーは日程調整のコマンド実行時に都度取得する（DiscordUtil.getMemberIdMap）。
+			builder.setMemberCachePolicy(MemberCachePolicy.NONE)
+					.setChunkingFilter(ChunkingFilter.NONE);
+		}
 
 		if (startShardNo >= 0 && totalShards == 0) {
 			// 範囲指定のときは総シャード数が必要なため、推奨数を取得する。

@@ -1,6 +1,7 @@
 package csmp.utl;
 
 import java.lang.invoke.MethodHandles;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -32,6 +33,8 @@ public class DiscordUtil {
 	 * Discordのメッセージ1件あたりの最大文字数.
 	 */
 	public static final int MAX_MESSAGE_LENGTH = 2000;
+	/** メンバー取得の待ち時間の上限. */
+	private static final Duration MEMBER_LOAD_TIMEOUT = Duration.ofSeconds(30);
 
 	/**
 	 * ロガー
@@ -111,8 +114,19 @@ public class DiscordUtil {
 			permissionChannel = thread.getParentChannel();
 		}
 
+		// 全メンバーがキャッシュ済みならそれを使い、そうでなければDiscordから取得する。
+		// loadMembersはイベント処理スレッド（仮想スレッド）上でブロックして待つ。
+		long start = System.nanoTime();
+		boolean cached = guild.isLoaded();
+		List<Member> members = cached
+				? guild.getMembers()
+				: guild.loadMembers().setTimeout(MEMBER_LOAD_TIMEOUT).get();
+		logger.info("メンバー取得 guildId:" + guild.getId() + " 件数:" + members.size()
+				+ " 取得元:" + (cached ? "キャッシュ" : "Discord")
+				+ " 所要時間:" + (System.nanoTime() - start) / 1_000_000 + "ms");
+
 		Map<String, String> userMap = new HashMap<>();
-		for (Member member : guild.getMembers()) {
+		for (Member member : members) {
 			if (member.getUser().isBot()) {
 				// botはスルー
 				continue;
