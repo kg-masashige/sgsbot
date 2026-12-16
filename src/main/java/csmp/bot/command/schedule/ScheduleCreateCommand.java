@@ -289,7 +289,7 @@ public class ScheduleCreateCommand implements ISlashCommand {
 		} else if (result.containsKey("url")) {
 			String message = "デイコードを設定しました。下記URLから調整する候補日の日程を入力し、日程登録ボタンを押してください。\n"
 					+ "日程登録ボタンを押した際に日程状況一覧ページをDiscordへ通知することで、他の参加者に日程調整用のページを通知できます。\n"
-					+ "[候補日設定用URL](" + result.get("url") + " )";
+					+ "[候補日設定用URL](" + result.get("url") + ")";
 			DiscordUtil.sendMessage(hook, message);
 		} else {
 			DiscordUtil.sendMessage(hook, "デイコードを設定しました。");
